@@ -16,6 +16,7 @@ class ProviderCallLogItem {
   final String rawCustomerPhone;
   final String feedbackStatus;
   final String salesStatus;
+  final String userResponseFeedback;
   final DateTime? timestamp;
   final Map<String, dynamic> rawData;
 
@@ -27,6 +28,7 @@ class ProviderCallLogItem {
     required this.rawCustomerPhone,
     required this.feedbackStatus,
     required this.salesStatus,
+    this.userResponseFeedback = '—',
     this.timestamp,
     this.rawData = const {},
   });
@@ -42,35 +44,56 @@ class ProviderCallLogItem {
     String docId,
     Map<String, dynamic> data,
   ) {
-    // 1. Customer Name (Firestore field: customerName, fallback to callerName if empty)
+    // 1. Customer Name (Firestore field: customerName, fallback to callerName)
     final rawName = (data['customerName'] ?? data['callerName'])?.toString().trim();
-    final customerName = (rawName != null && rawName.isNotEmpty) ? rawName : 'N/A';
+    final customerName = (rawName != null &&
+            rawName.isNotEmpty &&
+            rawName.toLowerCase() != 'null')
+        ? rawName
+        : 'N/A';
 
-    // 2. Customer Phone (Firestore field: customerPhone, fallback to callerPhone or customerNumber)
+    // 2. Customer Phone (Firestore field: customerPhone, fallback to customerNumber or callerPhone)
     final rawPhone = (data['customerPhone'] ??
-            data['callerPhone'] ??
-            data['customerNumber'])
+            data['customerNumber'] ??
+            data['callerPhone'])
         ?.toString()
         .trim() ??
         '';
     final formattedPhone = formatReadablePhoneNumber(rawPhone);
 
-    // 3. Feedback Status (Firestore field: feedbackStatus)
-    // Represents feedback provided by service provider.
-    final rawFeedback = data['feedbackStatus']?.toString().trim();
-    final feedbackStatus =
-        (rawFeedback != null && rawFeedback.isNotEmpty) ? rawFeedback : 'N/A';
+    // 3. Service Provider Status (Firestore field: feedbackStatus)
+    final rawFeedback = (data['feedbackStatus'] ?? data['salesFeedbackStatus'])
+        ?.toString()
+        .trim();
+    final feedbackStatus = (rawFeedback != null &&
+            rawFeedback.isNotEmpty &&
+            rawFeedback.toLowerCase() != 'null')
+        ? rawFeedback
+        : 'N/A';
 
     // 4. Sales Status (Firestore field: status)
-    // Read directly from respective callLogs document.
     final rawSales = data['status']?.toString().trim();
-    final salesStatus =
-        (rawSales != null && rawSales.isNotEmpty) ? rawSales : 'N/A';
+    final salesStatus = (rawSales != null &&
+            rawSales.isNotEmpty &&
+            rawSales.toLowerCase() != 'null')
+        ? rawSales
+        : 'N/A';
 
-    // 5. Timestamp
+    // 5. Customer Feedback (Firestore field: userResponseFeedback)
+    final rawCustomerFeedback =
+        (data['userResponseFeedback'] ?? data['customerFeedback'])
+            ?.toString()
+            .trim();
+    final userResponseFeedback = (rawCustomerFeedback != null &&
+            rawCustomerFeedback.isNotEmpty &&
+            rawCustomerFeedback.toLowerCase() != 'null')
+        ? rawCustomerFeedback
+        : '—';
+
+    // 6. Timestamp
     final ts = _parseTimestamp(data['timestamp'] ?? data['createdAt']);
 
-    // 6. Business ID
+    // 7. Business ID
     final bId = (data['businessId'] ??
             data['business_id'] ??
             data['providerId'] ??
@@ -87,6 +110,7 @@ class ProviderCallLogItem {
       rawCustomerPhone: rawPhone,
       feedbackStatus: feedbackStatus,
       salesStatus: salesStatus,
+      userResponseFeedback: userResponseFeedback,
       timestamp: ts,
       rawData: data,
     );
@@ -95,7 +119,11 @@ class ProviderCallLogItem {
   /// Formats raw phone number string into a clean readable format.
   /// Preserves the original format if already formatted or not a standard 10/12-digit number.
   static String formatReadablePhoneNumber(String? rawPhone) {
-    if (rawPhone == null || rawPhone.trim().isEmpty) return 'N/A';
+    if (rawPhone == null ||
+        rawPhone.trim().isEmpty ||
+        rawPhone.trim().toLowerCase() == 'null') {
+      return 'N/A';
+    }
     final phone = rawPhone.trim();
     final digits = phone.replaceAll(RegExp(r'\D'), '');
     if (digits.length == 10) {
@@ -112,27 +140,32 @@ class ProviderCallLogItem {
     if (value is Timestamp) return value.toDate();
     if (value is DateTime) return value;
     if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
-    if (value is String) return DateTime.tryParse(value.trim());
+    if (value is String) {
+      final str = value.trim();
+      if (str.isEmpty || str.toLowerCase() == 'null') return null;
+      return DateTime.tryParse(str);
+    }
     return null;
   }
 
   String get formattedDateTime {
-    if (timestamp == null) return 'N/A';
+    if (timestamp == null) return '—';
     try {
       return DateFormat('dd MMM yyyy, hh:mm a').format(timestamp!.toLocal());
     } catch (_) {
-      return 'N/A';
+      return '—';
     }
   }
 }
 
 /// Provider Call Logs Section
-/// Displays all call log records associated with the selected provider,
-/// matching `callLogs.businessId == selectedProviderId`.
+/// Displays all call log records associated with the selected provider made
+/// on or after their latest paymentDate from Firestore `callLogs` collection.
 class ProviderCallLogsSection extends StatefulWidget {
   final String providerId;
   final String? providerUid;
   final Map<String, dynamic>? providerData;
+  final DateTime? paymentDate;
   final Stream<List<ProviderCallLogItem>>? callLogsStream;
   final FirebaseFirestore? firestore;
 
@@ -141,6 +174,7 @@ class ProviderCallLogsSection extends StatefulWidget {
     String? providerId,
     String? providerUid,
     this.providerData,
+    this.paymentDate,
     this.callLogsStream,
     this.firestore,
   })  : providerId = providerId ?? providerUid ?? '',
@@ -154,33 +188,141 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
   late Stream<List<ProviderCallLogItem>> _stream;
   int _currentPage = 0;
   int _pageSize = 10;
+  DateTime? _asyncPaymentDate;
+  bool _isFetchingPaymentDate = false;
 
   @override
   void initState() {
     super.initState();
-    _stream = widget.callLogsStream ?? _buildCallLogsStream();
+    _initOrUpdateStream();
   }
 
   @override
   void didUpdateWidget(covariant ProviderCallLogsSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.providerId != widget.providerId ||
+        oldWidget.providerUid != widget.providerUid ||
+        oldWidget.paymentDate != widget.paymentDate ||
+        oldWidget.providerData != widget.providerData ||
         oldWidget.callLogsStream != widget.callLogsStream) {
-      _stream = widget.callLogsStream ?? _buildCallLogsStream();
+      _initOrUpdateStream();
       _currentPage = 0;
     }
   }
 
-  Stream<List<ProviderCallLogItem>> _buildCallLogsStream() {
+  DateTime? get _effectivePaymentDate {
+    if (widget.paymentDate != null) return widget.paymentDate;
+    if (widget.providerData != null &&
+        widget.providerData!.containsKey('paymentDate')) {
+      return ProviderCallLogItem._parseTimestamp(
+        widget.providerData!['paymentDate'],
+      );
+    }
+    return _asyncPaymentDate;
+  }
+
+  DateTime? _resolveImmediatePaymentDate() {
+    if (widget.paymentDate != null) return widget.paymentDate;
+    if (widget.providerData != null &&
+        widget.providerData!.containsKey('paymentDate')) {
+      return ProviderCallLogItem._parseTimestamp(
+        widget.providerData!['paymentDate'],
+      );
+    }
+    return null;
+  }
+
+  void _initOrUpdateStream() {
+    final immediateDate = _resolveImmediatePaymentDate();
+    if (immediateDate != null ||
+        widget.callLogsStream != null ||
+        widget.providerData != null) {
+      _stream = _buildCallLogsStream(immediateDate);
+    } else if (widget.providerId.trim().isNotEmpty) {
+      _fetchPaymentDateAndBuildStream();
+    } else {
+      _stream = Stream.value(const <ProviderCallLogItem>[]);
+    }
+  }
+
+  void _fetchPaymentDateAndBuildStream() {
+    setState(() {
+      _isFetchingPaymentDate = true;
+    });
+
+    try {
+      final fs = widget.firestore ?? FirebaseFirestore.instance;
+      fs
+          .collection('users')
+          .doc(widget.providerId.trim())
+          .get()
+          .then((doc) {
+        if (!mounted) return;
+        DateTime? fetchedDate;
+        if (doc.exists) {
+          fetchedDate = ProviderCallLogItem._parseTimestamp(
+            doc.data()?['paymentDate'],
+          );
+        }
+        setState(() {
+          _asyncPaymentDate = fetchedDate;
+          _isFetchingPaymentDate = false;
+          _stream = _buildCallLogsStream(fetchedDate);
+        });
+      }).catchError((_) {
+        if (!mounted) return;
+        setState(() {
+          _isFetchingPaymentDate = false;
+          _stream = Stream.value(const <ProviderCallLogItem>[]);
+        });
+      });
+    } catch (_) {
+      setState(() {
+        _isFetchingPaymentDate = false;
+        _stream = Stream.value(const <ProviderCallLogItem>[]);
+      });
+    }
+  }
+
+  Stream<List<ProviderCallLogItem>> _buildCallLogsStream(DateTime? pDate) {
+    if (widget.callLogsStream != null) {
+      return widget.callLogsStream!.map((list) {
+        if (pDate == null) {
+          // Missing or null paymentDate: do not silently display incorrect records
+          return const <ProviderCallLogItem>[];
+        }
+
+        final seenIds = <String>{};
+        final filtered = <ProviderCallLogItem>[];
+
+        for (final item in list) {
+          if (!seenIds.add(item.id)) continue; // Ensure no duplicates
+          // Show calls created on or after provider's paymentDate
+          if (item.timestamp != null && !item.timestamp!.isBefore(pDate)) {
+            filtered.add(item);
+          }
+        }
+
+        // Descending chronological order (latest call first)
+        filtered.sort((a, b) {
+          if (a.timestamp == null && b.timestamp == null) return 0;
+          if (a.timestamp == null) return 1;
+          if (b.timestamp == null) return -1;
+          return b.timestamp!.compareTo(a.timestamp!);
+        });
+
+        return filtered;
+      });
+    }
+
     final pid = widget.providerId.trim();
-    if (pid.isEmpty) {
+    if (pid.isEmpty || pDate == null) {
       return Stream.value(const <ProviderCallLogItem>[]);
     }
 
     try {
       final fs = widget.firestore ?? FirebaseFirestore.instance;
 
-      // Check if providerData has an alternate ID (e.g. docId vs uid)
       final uid = widget.providerData?['uid']?.toString().trim();
       final docId = (widget.providerData?['id'] ?? widget.providerData?['docId'])
           ?.toString()
@@ -199,20 +341,32 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
       }
 
       return query.snapshots().map((snapshot) {
-        final list = snapshot.docs
-            .map((doc) => ProviderCallLogItem.fromFirestore(doc))
-            .toList();
-        // Sort in memory by timestamp descending (latest call logs first)
+        final seenIds = <String>{};
+        final list = <ProviderCallLogItem>[];
+
+        for (final doc in snapshot.docs) {
+          if (!seenIds.add(doc.id)) continue; // Ensure no duplicate call records
+
+          final item = ProviderCallLogItem.fromFirestore(doc);
+
+          // Filtering: Show calls created on or after that provider's paymentDate.
+          // Do not include calls before the latest paymentDate.
+          if (item.timestamp != null && !item.timestamp!.isBefore(pDate)) {
+            list.add(item);
+          }
+        }
+
+        // Descending chronological order (latest call first)
         list.sort((a, b) {
           if (a.timestamp == null && b.timestamp == null) return 0;
           if (a.timestamp == null) return 1;
           if (b.timestamp == null) return -1;
           return b.timestamp!.compareTo(a.timestamp!);
         });
+
         return list;
       });
     } catch (_) {
-      // Return empty stream in test environments where Firebase is not initialized
       return Stream.value(const <ProviderCallLogItem>[]);
     }
   }
@@ -220,6 +374,16 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
   @override
   Widget build(BuildContext context) {
     final isMobile = ResponsiveBreakpoints.isMobile(context);
+    final paymentDate = _effectivePaymentDate;
+
+    // Handle missing or null paymentDate safely before rendering call records
+    if (_isFetchingPaymentDate) {
+      return _buildLoadingState();
+    }
+
+    if (paymentDate == null) {
+      return _buildNoPaymentDateState();
+    }
 
     return StreamBuilder<List<ProviderCallLogItem>>(
       stream: _stream,
@@ -239,7 +403,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
 
         // 3. Empty State
         if (items.isEmpty) {
-          return _buildEmptyState();
+          return _buildEmptyState(paymentDate);
         }
 
         // 4. Data Table with Pagination
@@ -310,6 +474,24 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                             ),
                           ),
                         ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            'After ${DateFormat('dd MMM yyyy').format(paymentDate.toLocal())}',
+                            style: GoogleFonts.poppins(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: const Color(0xFF059669),
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                     Row(
@@ -371,7 +553,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
       scrollDirection: Axis.horizontal,
       physics: const AlwaysScrollableScrollPhysics(),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minWidth: 700),
+        constraints: const BoxConstraints(minWidth: 850),
         child: DataTable(
           headingRowColor: WidgetStateProperty.all(const Color(0xFFF8FAFC)),
           dataRowMaxHeight: 58,
@@ -380,7 +562,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
           columns: [
             DataColumn(
               label: Text(
-                'Sl No',
+                'Sl. No.',
                 style: GoogleFonts.poppins(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -400,7 +582,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
             ),
             DataColumn(
               label: Text(
-                'Customer Phone',
+                'Customer Number',
                 style: GoogleFonts.poppins(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -410,7 +592,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
             ),
             DataColumn(
               label: Text(
-                'Feedback Status',
+                'Service Provider',
                 style: GoogleFonts.poppins(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -428,14 +610,27 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                 ),
               ),
             ),
+            DataColumn(
+              label: Text(
+                'Customer',
+                style: GoogleFonts.poppins(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF475569),
+                ),
+              ),
+            ),
           ],
           rows: List.generate(pageItems.length, (index) {
             final item = pageItems[index];
             final slNo = startIndex + index + 1;
 
+            final nameDisplay = _formatCleanText(item.customerName);
+            final phoneDisplay = _formatCleanText(item.customerPhone);
+
             return DataRow(
               cells: [
-                // 1. Sl No
+                // 1. Sl. No. (dynamically generated based on displayed list)
                 DataCell(
                   Text(
                     '$slNo',
@@ -447,59 +642,40 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                   ),
                 ),
 
-                // 2. Customer Name
+                // 2. Customer Name (Firebase field: customerName)
                 DataCell(
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF1F5F9),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(
-                          Icons.person_outline_rounded,
-                          size: 16,
-                          color: Color(0xFF64748B),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        item.customerName,
-                        style: GoogleFonts.poppins(
-                          fontSize: 13,
-                          fontWeight: item.customerName != 'N/A'
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color: item.customerName != 'N/A'
-                              ? const Color(0xFF0F172A)
-                              : const Color(0xFF94A3B8),
-                        ),
-                      ),
-                    ],
+                  Text(
+                    nameDisplay,
+                    style: GoogleFonts.poppins(
+                      fontSize: 13,
+                      fontWeight: nameDisplay != '—'
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: nameDisplay != '—'
+                          ? const Color(0xFF0F172A)
+                          : const Color(0xFF94A3B8),
+                    ),
                   ),
                 ),
 
-                // 3. Customer Phone
+                // 3. Customer Number (Firebase field: customerPhone)
                 DataCell(
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       SelectableText(
-                        item.customerPhone,
+                        phoneDisplay,
                         style: GoogleFonts.poppins(
                           fontSize: 13,
-                          fontWeight: item.customerPhone != 'N/A'
+                          fontWeight: phoneDisplay != '—'
                               ? FontWeight.w600
                               : FontWeight.w400,
-                          color: item.customerPhone != 'N/A'
+                          color: phoneDisplay != '—'
                               ? const Color(0xFF334155)
                               : const Color(0xFF94A3B8),
                         ),
                       ),
-                      if (item.customerPhone != 'N/A') ...[
+                      if (phoneDisplay != '—') ...[
                         const SizedBox(width: 4),
                         IconButton(
                           icon: const Icon(
@@ -517,14 +693,28 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                   ),
                 ),
 
-                // 4. Feedback Status
+                // 4. Service Provider (Firebase field: feedbackStatus)
                 DataCell(
-                  _buildFeedbackBadge(item.feedbackStatus),
+                  _buildStatusBadge(
+                    item.feedbackStatus,
+                    _getFeedbackBadgeColor,
+                  ),
                 ),
 
-                // 5. Sales Status
+                // 5. Sales Status (Firebase field: status)
                 DataCell(
-                  _buildSalesStatusBadge(item.salesStatus),
+                  _buildStatusBadge(
+                    item.salesStatus,
+                    _getSalesStatusBadgeColor,
+                  ),
+                ),
+
+                // 6. Customer (Firebase field: userResponseFeedback)
+                DataCell(
+                  _buildStatusBadge(
+                    item.userResponseFeedback,
+                    _getCustomerFeedbackColor,
+                  ),
                 ),
               ],
             );
@@ -549,6 +739,9 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
         final item = pageItems[index];
         final slNo = startIndex + index + 1;
 
+        final nameDisplay = _formatCleanText(item.customerName);
+        final phoneDisplay = _formatCleanText(item.customerPhone);
+
         return Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -559,7 +752,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Header: Sl No + Customer Name + Copy Action
+              // Header: Sl. No. + Customer Name + Copy Action
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
@@ -584,17 +777,17 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      item.customerName,
+                      nameDisplay,
                       style: GoogleFonts.poppins(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
-                        color: item.customerName != 'N/A'
+                        color: nameDisplay != '—'
                             ? const Color(0xFF0F172A)
                             : const Color(0xFF94A3B8),
                       ),
                     ),
                   ),
-                  if (item.customerPhone != 'N/A')
+                  if (phoneDisplay != '—')
                     IconButton(
                       icon: const Icon(
                         Icons.copy_rounded,
@@ -610,7 +803,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
               ),
               const SizedBox(height: 8),
 
-              // Phone Number Row
+              // Customer Number Row
               Row(
                 children: [
                   const Icon(
@@ -620,11 +813,13 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    item.customerPhone,
+                    phoneDisplay,
                     style: GoogleFonts.poppins(
                       fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: item.customerPhone != 'N/A'
+                      fontWeight: phoneDisplay != '—'
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: phoneDisplay != '—'
                           ? const Color(0xFF334155)
                           : const Color(0xFF94A3B8),
                     ),
@@ -633,36 +828,67 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
               ),
               const SizedBox(height: 10),
 
-              // Status Badges Row: Feedback Status + Sales Status
+              // Status Badges: Service Provider, Sales Status, Customer
               Wrap(
-                spacing: 8,
-                runSpacing: 6,
+                spacing: 12,
+                runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    runSpacing: 4,
                     children: [
                       Text(
-                        'Feedback: ',
+                        'Service Provider: ',
                         style: GoogleFonts.poppins(
                           fontSize: 11,
+                          fontWeight: FontWeight.w500,
                           color: const Color(0xFF64748B),
                         ),
                       ),
-                      _buildFeedbackBadge(item.feedbackStatus),
+                      _buildStatusBadge(
+                        item.feedbackStatus,
+                        _getFeedbackBadgeColor,
+                      ),
                     ],
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    runSpacing: 4,
                     children: [
                       Text(
-                        'Sales: ',
+                        'Sales Status: ',
                         style: GoogleFonts.poppins(
                           fontSize: 11,
+                          fontWeight: FontWeight.w500,
                           color: const Color(0xFF64748B),
                         ),
                       ),
-                      _buildSalesStatusBadge(item.salesStatus),
+                      _buildStatusBadge(
+                        item.salesStatus,
+                        _getSalesStatusBadgeColor,
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        'Customer: ',
+                        style: GoogleFonts.poppins(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: const Color(0xFF64748B),
+                        ),
+                      ),
+                      _buildStatusBadge(
+                        item.userResponseFeedback,
+                        _getCustomerFeedbackColor,
+                      ),
                     ],
                   ),
                 ],
@@ -674,28 +900,36 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
     );
   }
 
-  /// Feedback Status Badge
-  Widget _buildFeedbackBadge(String status) {
-    if (status == 'N/A') {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF1F5F9),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: const Color(0xFFCBD5E1)),
-        ),
-        child: Text(
-          'N/A',
-          style: GoogleFonts.poppins(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: const Color(0xFF94A3B8),
-          ),
+  String _formatCleanText(String? value) {
+    if (value == null) return '—';
+    final str = value.trim();
+    if (str.isEmpty ||
+        str == '—' ||
+        str.toLowerCase() == 'n/a' ||
+        str.toLowerCase() == 'null') {
+      return '—';
+    }
+    return str;
+  }
+
+  /// Status badge builder displaying actual Firestore values, or '—' if empty/null
+  Widget _buildStatusBadge(
+    String status,
+    Color Function(String) colorResolver,
+  ) {
+    final cleanStatus = _formatCleanText(status);
+    if (cleanStatus == '—') {
+      return Text(
+        '—',
+        style: GoogleFonts.poppins(
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+          color: const Color(0xFF94A3B8),
         ),
       );
     }
 
-    final color = _getFeedbackBadgeColor(status);
+    final color = colorResolver(cleanStatus);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
@@ -704,7 +938,7 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
         border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
       child: Text(
-        status,
+        cleanStatus, // Actual Firestore value
         style: GoogleFonts.poppins(
           fontSize: 11,
           fontWeight: FontWeight.w700,
@@ -716,59 +950,34 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
 
   Color _getFeedbackBadgeColor(String status) {
     final norm = status.trim().toLowerCase();
-    if (norm == 'completed' || norm == 'converted' || norm == 'connected') {
+    if (norm == 'completed' ||
+        norm == 'converted' ||
+        norm == 'connected' ||
+        norm == 'interested' ||
+        norm == 'satisfied' ||
+        norm == 'won' ||
+        norm == 'yes') {
       return const Color(0xFF059669); // Emerald green
     }
-    if (norm == 'pending' || norm == 'in_progress' || norm == 'callback') {
+    if (norm == 'pending' ||
+        norm == 'in_progress' ||
+        norm == 'callback' ||
+        norm == 'ringing' ||
+        norm == 'follow_up' ||
+        norm == 'open') {
       return const Color(0xFFD97706); // Amber
     }
     if (norm == 'failed' ||
         norm == 'rejected' ||
         norm == 'not converted' ||
-        norm == 'not converetd') {
+        norm == 'not converetd' ||
+        norm == 'lost' ||
+        norm == 'declined' ||
+        norm == 'cancelled' ||
+        norm == 'no') {
       return const Color(0xFFDC2626); // Red
     }
     return const Color(0xFF64748B); // Slate
-  }
-
-  /// Sales Status Badge (Directly from Firestore field: status)
-  Widget _buildSalesStatusBadge(String status) {
-    if (status == 'N/A') {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF1F5F9),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: const Color(0xFFCBD5E1)),
-        ),
-        child: Text(
-          'N/A',
-          style: GoogleFonts.poppins(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: const Color(0xFF94A3B8),
-          ),
-        ),
-      );
-    }
-
-    final color = _getSalesStatusBadgeColor(status);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Text(
-        status,
-        style: GoogleFonts.poppins(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: color,
-        ),
-      ),
-    );
   }
 
   Color _getSalesStatusBadgeColor(String status) {
@@ -782,10 +991,43 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
     if (norm == 'contacted' ||
         norm == 'open' ||
         norm == 'follow_up' ||
-        norm == 'pending') {
+        norm == 'pending' ||
+        norm == 'enquiry') {
       return const Color(0xFF0284C7); // Sky blue
     }
     if (norm == 'lost' || norm == 'rejected' || norm == 'cancelled') {
+      return const Color(0xFFDC2626); // Red
+    }
+    return const Color(0xFF6366F1); // Indigo
+  }
+
+  Color _getCustomerFeedbackColor(String status) {
+    final norm = status.trim().toLowerCase();
+    if (norm == 'interested' ||
+        norm == 'converted' ||
+        norm == 'positive' ||
+        norm == 'happy' ||
+        norm == 'satisfied' ||
+        norm == 'agreed' ||
+        norm == 'connected' ||
+        norm == 'answered') {
+      return const Color(0xFF059669); // Emerald green
+    }
+    if (norm == 'neutral' ||
+        norm == 'callback' ||
+        norm == 'pending' ||
+        norm == 'thinking' ||
+        norm == 'follow_up') {
+      return const Color(0xFFD97706); // Amber
+    }
+    if (norm == 'not interested' ||
+        norm == 'rejected' ||
+        norm == 'negative' ||
+        norm == 'disconnected' ||
+        norm == 'declined' ||
+        norm == 'busy' ||
+        norm == 'wrong number' ||
+        norm == 'not reachable') {
       return const Color(0xFFDC2626); // Red
     }
     return const Color(0xFF6366F1); // Indigo
@@ -817,7 +1059,6 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Page Size Selector
               Text(
                 'Per page: ',
                 style: GoogleFonts.poppins(
@@ -847,8 +1088,6 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                 },
               ),
               const SizedBox(width: 8),
-
-              // Previous Page Button
               IconButton(
                 key: const ValueKey('provider_call_logs_prev_btn'),
                 icon: const Icon(Icons.chevron_left_rounded, size: 20),
@@ -859,8 +1098,6 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
               ),
-
-              // Page Indicator
               Text(
                 '${_currentPage + 1} / $totalPages',
                 style: GoogleFonts.poppins(
@@ -869,8 +1106,6 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
                   color: const Color(0xFF334155),
                 ),
               ),
-
-              // Next Page Button
               IconButton(
                 key: const ValueKey('provider_call_logs_next_btn'),
                 icon: const Icon(Icons.chevron_right_rounded, size: 20),
@@ -888,8 +1123,72 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
     );
   }
 
-  /// Empty State Card
-  Widget _buildEmptyState() {
+  /// Safe State Card when paymentDate is missing or null
+  Widget _buildNoPaymentDateState() {
+    return Container(
+      key: const ValueKey('provider_call_logs_no_payment_date_state'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF0F172A).withValues(alpha: 0.02),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: const BoxDecoration(
+              color: Color(0xFFFEF3C7),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.event_busy_rounded,
+              size: 32,
+              color: Color(0xFFD97706),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'No Payment Date Recorded',
+            style: GoogleFonts.poppins(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: const Color(0xFF0F172A),
+            ),
+          ),
+          const SizedBox(height: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Text(
+              'Call logs are only displayed for calls made on or after the provider\'s latest payment date. No payment date is recorded for this provider.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.poppins(
+                fontSize: 12.5,
+                color: const Color(0xFF64748B),
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Empty State Card when provider has a paymentDate but no calls after it
+  Widget _buildEmptyState([DateTime? paymentDate]) {
+    final dateStr = paymentDate != null
+        ? DateFormat('dd MMM yyyy').format(paymentDate.toLocal())
+        : null;
+
     return Container(
       key: const ValueKey('provider_call_logs_empty_state'),
       width: double.infinity,
@@ -932,9 +1231,11 @@ class _ProviderCallLogsSectionState extends State<ProviderCallLogsSection> {
           ),
           const SizedBox(height: 4),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
+            constraints: const BoxConstraints(maxWidth: 440),
             child: Text(
-              'There are no call log records associated with this provider yet.',
+              dateStr != null
+                  ? 'There are no call log records associated with this provider after their payment date ($dateStr).'
+                  : 'There are no call log records associated with this provider yet.',
               textAlign: TextAlign.center,
               style: GoogleFonts.poppins(
                 fontSize: 12.5,

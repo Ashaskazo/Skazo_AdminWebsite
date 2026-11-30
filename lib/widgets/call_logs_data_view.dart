@@ -45,6 +45,8 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
   final TextEditingController _feedbackDescriptionController =
       TextEditingController();
   bool _isSavingFeedbackDescription = false;
+  bool _isSavingSalesStatus = false;
+  bool _isSavingSpStatus = false;
   String? _lastLoadedFeedbackDocId;
 
   final int _pageSize = 10;
@@ -54,6 +56,7 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
   String _filterFollowUpStatus = 'All';
   String _filterBoostSent = 'All';
   String _filterPlan = 'All';
+  String _filterSalesStatus = 'All';
 
   String? _activeSavedView;
   String get _userRole =>
@@ -708,6 +711,18 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
             if (plan != _filterPlan.toLowerCase()) return false;
           }
 
+          // 13. Sales Status filter (salestatus)
+          if (_filterSalesStatus != 'All') {
+            final rawVal = raw['salestatus'];
+            if (rawVal == null || rawVal.toString().trim().isEmpty) {
+              return false;
+            }
+            final sVal = _normalizeString(rawVal);
+            if (sVal != _filterSalesStatus.toLowerCase()) {
+              return false;
+            }
+          }
+
           // Apply Saved Views
           if (_activeSavedView != null) {
             switch (_activeSavedView) {
@@ -950,6 +965,8 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
       'calledBySales',
       'feedbackStatus',
       'feedbackDescription',
+      'salestatus',
+      'secondPersonServiceProviderStatus',
     };
     return allowedCRMFields.contains(fieldName);
   }
@@ -1076,6 +1093,200 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
           ),
         );
       }
+    }
+  }
+
+  Future<void> _updateSalesStatus(String newStatus) async {
+    if (_isSavingSalesStatus) return;
+    if (_selectedDocId == null || !_verifySelectedDocEditable()) return;
+
+    final docId = _selectedDocId!;
+    final raw = (_selectedDocData?['rawData'] as Map<String, dynamic>?) ?? {};
+    final oldStatus = _normalizeDropdownStatus(raw['salestatus']);
+    if (oldStatus == newStatus) return;
+
+    setState(() {
+      _isSavingSalesStatus = true;
+    });
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('callLogs')
+          .doc(docId)
+          .update({
+            'salestatus': newStatus,
+          });
+
+      await _writeAuditLog(
+        docId: docId,
+        fieldName: 'salestatus',
+        oldValue: oldStatus,
+        newValue: newStatus,
+      );
+
+      if (mounted) {
+        setState(() {
+          if (_selectedDocData != null && _selectedDocData!['rawData'] != null) {
+            (_selectedDocData!['rawData']
+                as Map<String, dynamic>)['salestatus'] = newStatus;
+          }
+          for (final log in _allDocs) {
+            if (log['id'] == docId) {
+              final r = log['rawData'] as Map<String, dynamic>?;
+              if (r != null) r['salestatus'] = newStatus;
+            }
+          }
+          for (final log in _currentPageLogs) {
+            if (log['id'] == docId) {
+              final r = log['rawData'] as Map<String, dynamic>?;
+              if (r != null) r['salestatus'] = newStatus;
+            }
+          }
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Sales Status updated to "${_formatStatusLabel(newStatus)}"',
+            ),
+            backgroundColor: const Color(0xFF10B981),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update Sales Status: $e'),
+            backgroundColor: Colors.red,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSavingSalesStatus = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _updateSpStatus(String newStatus) async {
+    if (_isSavingSpStatus) return;
+    if (_selectedDocId == null || !_verifySelectedDocEditable()) return;
+
+    final docId = _selectedDocId!;
+    final raw = (_selectedDocData?['rawData'] as Map<String, dynamic>?) ?? {};
+    final oldStatus =
+        _normalizeDropdownStatus(raw['feedbackStatus']);
+    if (oldStatus == newStatus) return;
+
+    setState(() {
+      _isSavingSpStatus = true;
+    });
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('callLogs')
+          .doc(docId)
+          .update({
+            'feedbackStatus': newStatus,
+          });
+
+      await _writeAuditLog(
+        docId: docId,
+        fieldName: 'feedbackStatus',
+        oldValue: oldStatus,
+        newValue: newStatus,
+      );
+
+      if (mounted) {
+        setState(() {
+          if (_selectedDocData != null && _selectedDocData!['rawData'] != null) {
+            (_selectedDocData!['rawData']
+                as Map<String, dynamic>)['feedbackStatus'] =
+                newStatus;
+          }
+          for (final log in _allDocs) {
+            if (log['id'] == docId) {
+              final r = log['rawData'] as Map<String, dynamic>?;
+              if (r != null) {
+                r['feedbackStatus'] = newStatus;
+              }
+            }
+          }
+          for (final log in _currentPageLogs) {
+            if (log['id'] == docId) {
+              final r = log['rawData'] as Map<String, dynamic>?;
+              if (r != null) {
+                r['feedbackStatus'] = newStatus;
+              }
+            }
+          }
+        });
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'SP Status updated to "${_formatStatusLabel(newStatus)}"',
+            ),
+            backgroundColor: const Color(0xFF10B981),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update SP Status: $e'),
+            backgroundColor: Colors.red,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSavingSpStatus = false;
+        });
+      }
+    }
+  }
+
+  String _normalizeDropdownStatus(dynamic value) {
+    if (value == null) return 'pending';
+    final str = value.toString().trim().toLowerCase();
+    if (str == 'enquiry') return 'enquiry';
+    if (str == 'converted') return 'converted';
+    return 'pending';
+  }
+
+  String _formatStatusLabel(String status) {
+    switch (status.trim().toLowerCase()) {
+      case 'enquiry':
+        return 'Enquiry';
+      case 'converted':
+        return 'Converted';
+      case 'pending':
+      default:
+        return 'Pending';
+    }
+  }
+
+  Color _getStatusBadgeColor(String status) {
+    switch (status.trim().toLowerCase()) {
+      case 'converted':
+        return const Color(0xFF10B981);
+      case 'enquiry':
+        return const Color(0xFF3B82F6);
+      case 'pending':
+      default:
+        return const Color(0xFFF59E0B);
     }
   }
 
@@ -1641,6 +1852,55 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
             _providerPhoneController,
             Icons.phone_android,
           ),
+          const SizedBox(height: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Sales Status',
+                style: GoogleFonts.poppins(
+                  fontSize: 12,
+                  color: const Color(0xFF475569),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: Colors.grey.withValues(alpha: 0.2),
+                  ),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: _filterSalesStatus,
+                    isExpanded: true,
+                    style: GoogleFonts.poppins(
+                      fontSize: 13,
+                      color: const Color(0xFF0F172A),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'All', child: Text('All')),
+                      DropdownMenuItem(value: 'pending', child: Text('Pending')),
+                      DropdownMenuItem(value: 'enquiry', child: Text('Enquiry')),
+                      DropdownMenuItem(value: 'converted', child: Text('Converted')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setState(() {
+                          _filterSalesStatus = val;
+                          _currentPage = 0;
+                        });
+                        _applyFilters();
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 20),
           ElevatedButton(
             onPressed: () {
@@ -1655,6 +1915,7 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
                 _assignedPersonController.clear();
                 _dateFilter = 'All';
                 _filterPlan = 'All';
+                _filterSalesStatus = 'All';
                 _activeSavedView = null;
                 _currentPage = 0;
               });
@@ -2109,8 +2370,14 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
                 if (raw['feedbackStatus'] != null &&
                     raw['feedbackStatus'].toString().isNotEmpty)
                   _buildBadge(
-                    'FEEDBACK: ${raw['feedbackStatus'].toString().toUpperCase()}',
-                    _getFeedbackStatusColor(raw['feedbackStatus'].toString()),
+                    'SP: ${_formatStatusLabel(raw['feedbackStatus'].toString()).toUpperCase()}',
+                    _getStatusBadgeColor(raw['feedbackStatus'].toString()),
+                  ),
+                if (raw['salestatus'] != null &&
+                    raw['salestatus'].toString().isNotEmpty)
+                  _buildBadge(
+                    'SALES: ${_formatStatusLabel(raw['salestatus'].toString()).toUpperCase()}',
+                    _getStatusBadgeColor(raw['salestatus'].toString()),
                   ),
                 if (leadQuality != null)
                   _buildBadge(
@@ -2523,6 +2790,9 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
         ),
       ),
 
+      // SALES STATUS & SP STATUS DROPDOWNS
+      _buildStatusDropdownSection(rawData),
+
       /*
       // CRM QUICK ACTIONS (Replaced by SALES FEEDBACK DESCRIPTION)
       Container(
@@ -2583,7 +2853,7 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
 
       // SALES FEEDBACK DESCRIPTION
       Container(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(8.0),
         decoration: BoxDecoration(
           color: Colors.white,
           border: Border(
@@ -2613,51 +2883,7 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _feedbackDescriptionController,
-              maxLines: 4,
-              minLines: 3,
-              style: GoogleFonts.poppins(
-                fontSize: 13,
-                color: const Color(0xFF0F172A),
-              ),
-              decoration: InputDecoration(
-                labelText: 'Feedback Description',
-                labelStyle: GoogleFonts.poppins(
-                  fontSize: 12,
-                  color: const Color(0xFF64748B),
-                ),
-                hintText: 'Enter sales feedback details here...',
-                hintStyle: GoogleFonts.poppins(
-                  fontSize: 12,
-                  color: const Color(0xFF94A3B8),
-                ),
-                alignLabelWithHint: true,
-                filled: true,
-                fillColor: const Color(0xFFF8FAFC),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: const BorderSide(
-                    color: Color(0xFF2563EB),
-                    width: 1.5,
-                  ),
-                ),
-                contentPadding: const EdgeInsets.all(12),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Align(
+                    Align(
               alignment: Alignment.centerRight,
               child: ElevatedButton.icon(
                 onPressed: _isSavingFeedbackDescription
@@ -2696,152 +2922,195 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
                 ),
               ),
             ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _feedbackDescriptionController,
+              // maxLines: 4,
+              // minLines: 3,
+              style: GoogleFonts.poppins(
+                fontSize: 13,
+                color: const Color(0xFF0F172A),
+              ),
+              decoration: InputDecoration(
+                labelText: 'Feedback Description',
+                labelStyle: GoogleFonts.poppins(
+                  fontSize: 12,
+                  color: const Color(0xFF64748B),
+                ),
+                hintText: 'Enter sales feedback details here...',
+                hintStyle: GoogleFonts.poppins(
+                  fontSize: 12,
+                  color: const Color(0xFF94A3B8),
+                ),
+                alignLabelWithHint: true,
+                filled: true,
+                fillColor: const Color(0xFFF8FAFC),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(
+                    color: Color(0xFF2563EB),
+                    width: 1.5,
+                  ),
+                ),
+                contentPadding: const EdgeInsets.all(8),
+              ),
+            ),
           ],
         ),
       ),
 
       // Sales Feedback Status Dropdown
-      Container(
-        padding: const EdgeInsets.all(16.0),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF8FAFC),
-          border: Border(
-            bottom: BorderSide(color: Colors.grey.withValues(alpha: 0.15)),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.rate_review_rounded,
-                  color: Color(0xFF6366F1),
-                  size: 16,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  'SALES FEEDBACK STATUS',
-                  style: GoogleFonts.poppins(
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    color: const Color(0xFF6366F1),
-                    letterSpacing: 1.1,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 2,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.02),
-                    blurRadius: 6,
-                  ),
-                ],
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: () {
-                    final current =
-                        rawData['feedbackStatus']
-                            ?.toString()
-                            .toLowerCase()
-                            .trim();
-                    if (current == 'converted') return 'converted';
-                    if (current == 'not converted' ||
-                        current == 'not converetd') {
-                      return 'not converted';
-                    }
-                    if (current == 'skip') return 'skip';
-                    return 'skip';
-                  }(),
-                  isExpanded: true,
-                  icon: const Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    color: Color(0xFF6366F1),
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'converted',
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.check_circle_rounded,
-                            color: Color(0xFF10B981),
-                            size: 18,
-                          ),
-                          SizedBox(width: 10),
-                          Text(
-                            'converted',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    DropdownMenuItem(
-                      value: 'not converted',
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.cancel_rounded,
-                            color: Color(0xFFEF4444),
-                            size: 18,
-                          ),
-                          SizedBox(width: 10),
-                          Text(
-                            'not converted',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    DropdownMenuItem(
-                      value: 'skip',
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.redo_rounded,
-                            color: Color(0xFF64748B),
-                            size: 18,
-                          ),
-                          SizedBox(width: 10),
-                          Text(
-                            'skip',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  onChanged: (newStatus) {
-                    if (newStatus != null) {
-                      _updateFeedbackStatus(newStatus);
-                    }
-                  },
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+      // Container(
+      //   padding: const EdgeInsets.all(16.0),
+      //   decoration: BoxDecoration(
+      //     color: const Color(0xFFF8FAFC),
+      //     border: Border(
+      //       bottom: BorderSide(color: Colors.grey.withValues(alpha: 0.15)),
+      //     ),
+      //   ),
+      //   child: Column(
+      //     crossAxisAlignment: CrossAxisAlignment.start,
+      //     children: [
+      //       Row(
+      //         children: [
+      //           const Icon(
+      //             Icons.rate_review_rounded,
+      //             color: Color(0xFF6366F1),
+      //             size: 16,
+      //           ),
+      //           const SizedBox(width: 6),
+      //           Text(
+      //             'SALES FEEDBACK STATUS',
+      //             style: GoogleFonts.poppins(
+      //               fontSize: 10,
+      //               fontWeight: FontWeight.bold,
+      //               color: const Color(0xFF6366F1),
+      //               letterSpacing: 1.1,
+      //             ),
+      //           ),
+      //         ],
+      //       ),
+      //       const SizedBox(height: 8),
+      //       Container(
+      //         padding: const EdgeInsets.symmetric(
+      //           horizontal: 14,
+      //           vertical: 2,
+      //         ),
+      //         decoration: BoxDecoration(
+      //           color: Colors.white,
+      //           borderRadius: BorderRadius.circular(12),
+      //           border: Border.all(color: const Color(0xFFE2E8F0)),
+      //           boxShadow: [
+      //             BoxShadow(
+      //               color: Colors.black.withValues(alpha: 0.02),
+      //               blurRadius: 6,
+      //             ),
+      //           ],
+      //         ),
+      //         child: DropdownButtonHideUnderline(
+      //           child: DropdownButton<String>(
+      //             value: () {
+      //               final current =
+      //                   rawData['feedbackStatus']
+      //                       ?.toString()
+      //                       .toLowerCase()
+      //                       .trim();
+      //               if (current == 'converted') return 'converted';
+      //               if (current == 'not converted' ||
+      //                   current == 'not converetd') {
+      //                 return 'not converted';
+      //               }
+      //               if (current == 'skip') return 'skip';
+      //               return 'skip';
+      //             }(),
+      //             isExpanded: true,
+      //             icon: const Icon(
+      //               Icons.keyboard_arrow_down_rounded,
+      //               color: Color(0xFF6366F1),
+      //             ),
+      //             items: const [
+      //               DropdownMenuItem(
+      //                 value: 'converted',
+      //                 child: Row(
+      //                   children: [
+      //                     Icon(
+      //                       Icons.check_circle_rounded,
+      //                       color: Color(0xFF10B981),
+      //                       size: 18,
+      //                     ),
+      //                     SizedBox(width: 10),
+      //                     Text(
+      //                       'converted',
+      //                       style: TextStyle(
+      //                         fontWeight: FontWeight.w600,
+      //                         fontSize: 13,
+      //                       ),
+      //                     ),
+      //                   ],
+      //                 ),
+      //               ),
+      //               DropdownMenuItem(
+      //                 value: 'not converted',
+      //                 child: Row(
+      //                   children: [
+      //                     Icon(
+      //                       Icons.cancel_rounded,
+      //                       color: Color(0xFFEF4444),
+      //                       size: 18,
+      //                     ),
+      //                     SizedBox(width: 10),
+      //                     Text(
+      //                       'not converted',
+      //                       style: TextStyle(
+      //                         fontWeight: FontWeight.w600,
+      //                         fontSize: 13,
+      //                       ),
+      //                     ),
+      //                   ],
+      //                 ),
+      //               ),
+      //               DropdownMenuItem(
+      //                 value: 'skip',
+      //                 child: Row(
+      //                   children: [
+      //                     Icon(
+      //                       Icons.redo_rounded,
+      //                       color: Color(0xFF64748B),
+      //                       size: 18,
+      //                     ),
+      //                     SizedBox(width: 10),
+      //                     Text(
+      //                       'skip',
+      //                       style: TextStyle(
+      //                         fontWeight: FontWeight.w600,
+      //                         fontSize: 13,
+      //                       ),
+      //                     ),
+      //                   ],
+      //                 ),
+      //               ),
+      //             ],
+      //             onChanged: (newStatus) {
+      //               if (newStatus != null) {
+      //                 _updateFeedbackStatus(newStatus);
+      //               }
+      //             },
+      //           ),
+      //         ),
+      //       ),
+      //     ],
+      //   ),
+      // ),
 
       // Add Field Row (Preceded by Add field)
       Container(
@@ -2937,6 +3206,214 @@ class _CallLogsDataViewState extends ConsumerState<CallLogsDataView> {
           side: BorderSide(color: color.withOpacity(0.2)),
         ),
       ),
+    );
+  }
+
+  Widget _buildStatusDropdownSection(Map<String, dynamic> rawData) {
+    return Container(
+      padding: const EdgeInsets.all(16.0),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        border: Border(
+          bottom: BorderSide(color: Colors.grey.withValues(alpha: 0.15)),
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 480;
+
+          final salesDropdown = _buildStatusDropdown(
+            title: 'SALES STATUS',
+            icon: Icons.trending_up_rounded,
+            iconColor: const Color(0xFF2563EB),
+            currentValue: _normalizeDropdownStatus(rawData['salestatus']),
+            isLoading: _isSavingSalesStatus,
+            onChanged: _isSavingSalesStatus
+                ? null
+                : (newVal) {
+                    if (newVal != null) {
+                      _updateSalesStatus(newVal);
+                    }
+                  },
+          );
+
+          final spDropdown = _buildStatusDropdown(
+            title: 'SP STATUS',
+            icon: Icons.handshake_rounded,
+            iconColor: const Color(0xFF7C3AED),
+            currentValue: _normalizeDropdownStatus(
+              rawData['feedbackStatus'],
+            ),
+            isLoading: _isSavingSpStatus,
+            onChanged: _isSavingSpStatus
+                ? null
+                : (newVal) {
+                    if (newVal != null) {
+                      _updateSpStatus(newVal);
+                    }
+                  },
+          );
+
+          if (isNarrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                salesDropdown,
+                const SizedBox(height: 12),
+                spDropdown,
+              ],
+            );
+          } else {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: salesDropdown),
+                const SizedBox(width: 12),
+                Expanded(child: spDropdown),
+              ],
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  Widget _buildStatusDropdown({
+    required String title,
+    required IconData icon,
+    required Color iconColor,
+    required String currentValue,
+    required bool isLoading,
+    required ValueChanged<String?>? onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, color: iconColor, size: 16),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                title,
+                style: GoogleFonts.poppins(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: iconColor,
+                  letterSpacing: 1.1,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (isLoading)
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: iconColor,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.02),
+                blurRadius: 6,
+              ),
+            ],
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<String>(
+              value: currentValue,
+              isExpanded: true,
+              icon: isLoading
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: iconColor,
+                      ),
+                    )
+                  : Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: iconColor,
+                    ),
+              items: const [
+                DropdownMenuItem(
+                  value: 'pending',
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.schedule_rounded,
+                        color: Color(0xFFF59E0B),
+                        size: 18,
+                      ),
+                      SizedBox(width: 10),
+                      Text(
+                        'Pending',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'enquiry',
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.help_outline_rounded,
+                        color: Color(0xFF3B82F6),
+                        size: 18,
+                      ),
+                      SizedBox(width: 10),
+                      Text(
+                        'Enquiry',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'converted',
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.check_circle_rounded,
+                        color: Color(0xFF10B981),
+                        size: 18,
+                      ),
+                      SizedBox(width: 10),
+                      Text(
+                        'Converted',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      ],
     );
   }
 

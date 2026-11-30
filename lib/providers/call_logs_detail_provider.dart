@@ -28,6 +28,9 @@ final callLogsDetailCustomDateRangeProvider = StateProvider<DateTimeRange?>((ref
 /// Feedback Status filter (`null` or 'All' means all feedback statuses)
 final callLogsDetailFeedbackStatusFilterProvider = StateProvider<String?>((ref) => null);
 
+/// Sales Status filter (`null` or 'All' means all sales statuses)
+final callLogsDetailSalesStatusFilterProvider = StateProvider<String?>((ref) => null);
+
 /// Search query string
 final callLogsDetailSearchQueryProvider = StateProvider<String>((ref) => '');
 
@@ -240,6 +243,22 @@ bool _matchesFeedbackStatus(String? recordStatus, String? selectedStatus) {
   return rec == sel;
 }
 
+/// Evaluates if a record matches the user-selected sales status filter.
+bool _matchesSalesStatus(String? recordStatus, String? selectedStatus) {
+  if (selectedStatus == null ||
+      selectedStatus.isEmpty ||
+      selectedStatus == 'All' ||
+      selectedStatus == 'All Statuses') {
+    return true;
+  }
+  if (recordStatus == null || recordStatus.trim().isEmpty) {
+    return false;
+  }
+  final rec = recordStatus.trim().toLowerCase();
+  final sel = selectedStatus.trim().toLowerCase();
+  return rec == sel;
+}
+
 /// Filtered and sorted call log items based on all active UI filters.
 final callLogsDetailFilteredItemsProvider = Provider<List<CallLogsDetailItem>>((ref) {
   final rawAsync = ref.watch(callLogsDetailRawDataProvider);
@@ -253,6 +272,7 @@ final callLogsDetailFilteredItemsProvider = Provider<List<CallLogsDetailItem>>((
 
   final selectedCategory = ref.watch(callLogsDetailSelectedCategoryProvider);
   final selectedFeedback = ref.watch(callLogsDetailFeedbackStatusFilterProvider);
+  final selectedSalesStatus = ref.watch(callLogsDetailSalesStatusFilterProvider);
   final searchQuery = ref.watch(callLogsDetailSearchQueryProvider).trim().toLowerCase();
   final sortColumn = ref.watch(callLogsDetailSortColumnProvider);
   final sortAscending = ref.watch(callLogsDetailSortAscendingProvider);
@@ -271,6 +291,11 @@ final callLogsDetailFilteredItemsProvider = Provider<List<CallLogsDetailItem>>((
 
     // Feedback Status Filter
     if (!_matchesFeedbackStatus(item.feedbackStatus, selectedFeedback)) {
+      return false;
+    }
+
+    // Sales Status Filter (salestatus)
+    if (!_matchesSalesStatus(item.salestatus, selectedSalesStatus)) {
       return false;
     }
 

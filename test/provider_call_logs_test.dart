@@ -14,12 +14,11 @@ void main() {
         ),
       );
 
-      // Verify empty state is displayed
-      expect(find.text('Provider Call Logs 📞'), findsOneWidget);
-      expect(find.text('No call logs found'), findsOneWidget);
+      // Verify safe state is displayed when providerUid/paymentDate is null
+      expect(find.text('No Payment Date Recorded'), findsOneWidget);
       expect(
         find.text(
-          'No customer calls have been logged for this service provider.',
+          'Call logs are only displayed for calls made on or after the provider\'s latest payment date. No payment date is recorded for this provider.',
         ),
         findsOneWidget,
       );
@@ -34,7 +33,7 @@ void main() {
         ),
       );
 
-      expect(find.text('No call logs found'), findsOneWidget);
+      expect(find.text('No Payment Date Recorded'), findsOneWidget);
     });
 
     test('verifies parseFirestoreTimestamp handles all types correctly', () {

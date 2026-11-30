@@ -18,6 +18,8 @@ class CallLogsDetailItem {
   final int callsAfterPayment;
   final String? callStatus;
   final String? feedbackStatus;
+  final String? salestatus;
+  final String? secondPersonServiceProviderStatus;
   final String? pincode;
   final Map<String, dynamic> callLogRawData;
   final Map<String, dynamic>? userRawData;
@@ -35,6 +37,8 @@ class CallLogsDetailItem {
     this.callsAfterPayment = 0,
     this.callStatus,
     this.feedbackStatus,
+    this.salestatus,
+    this.secondPersonServiceProviderStatus,
     this.pincode,
     this.callLogRawData = const {},
     this.userRawData,
@@ -77,6 +81,22 @@ class CallLogsDetailItem {
     final status = feedbackStatus?.trim();
     if (status == null || status.isEmpty) return '--';
     return status;
+  }
+
+  /// Display string for Sales Status (defaults to 'Pending')
+  String get displaySalesStatus {
+    final s = salestatus?.trim().toLowerCase();
+    if (s == 'enquiry') return 'Enquiry';
+    if (s == 'converted') return 'Converted';
+    return 'Pending';
+  }
+
+  /// Display string for SP Status (mapped to feedbackStatus, defaults to 'Pending')
+  String get displaySpStatus {
+    final s = feedbackStatus?.trim().toLowerCase();
+    if (s == 'enquiry') return 'Enquiry';
+    if (s == 'converted') return 'Converted';
+    return 'Pending';
   }
 
   /// Safe parser for DateTime from dynamic Firestore values
@@ -220,6 +240,13 @@ class CallLogsDetailItem {
         ?.toString()
         .trim();
 
+    // Sales Status (salestatus)
+    final salestatus = data['salestatus']?.toString().trim();
+
+    // SP Status (secondPersonServiceProviderStatus)
+    final secondPersonServiceProviderStatus =
+        data['secondPersonServiceProviderStatus']?.toString().trim();
+
     // Pincode resolution (check user doc -> check call log doc)
     final userPin = userData != null ? extractUserPincode(userData) : null;
     final recordPin = extractUserPincode(data);
@@ -238,6 +265,8 @@ class CallLogsDetailItem {
       callsAfterPayment: callsAfterPayment,
       callStatus: callStatus,
       feedbackStatus: feedbackStatus,
+      salestatus: salestatus,
+      secondPersonServiceProviderStatus: secondPersonServiceProviderStatus,
       pincode: pincode,
       callLogRawData: data,
       userRawData: userData,
@@ -290,6 +319,8 @@ class CallLogsDetailItem {
     int? callsAfterPayment,
     String? callStatus,
     String? feedbackStatus,
+    String? salestatus,
+    String? secondPersonServiceProviderStatus,
     String? pincode,
     Map<String, dynamic>? callLogRawData,
     Map<String, dynamic>? userRawData,
@@ -307,6 +338,9 @@ class CallLogsDetailItem {
       callsAfterPayment: callsAfterPayment ?? this.callsAfterPayment,
       callStatus: callStatus ?? this.callStatus,
       feedbackStatus: feedbackStatus ?? this.feedbackStatus,
+      salestatus: salestatus ?? this.salestatus,
+      secondPersonServiceProviderStatus:
+          secondPersonServiceProviderStatus ?? this.secondPersonServiceProviderStatus,
       pincode: pincode ?? this.pincode,
       callLogRawData: callLogRawData ?? this.callLogRawData,
       userRawData: userRawData ?? this.userRawData,

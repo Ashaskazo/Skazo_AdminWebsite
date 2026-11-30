@@ -56,6 +56,7 @@ class _CallLogsDetailDataViewState extends ConsumerState<CallLogsDetailDataView>
     final dateOption = ref.watch(callLogsDetailDateOptionProvider);
     final customDateRange = ref.watch(callLogsDetailCustomDateRangeProvider);
     final selectedFeedback = ref.watch(callLogsDetailFeedbackStatusFilterProvider);
+    final selectedSalesStatus = ref.watch(callLogsDetailSalesStatusFilterProvider);
     final allowedCitiesAsync = ref.watch(allowedCitiesProvider);
     final isSuper = ref.watch(isSuperAdminProvider);
     final assignedCities = ref.watch(currentAdminAssignedCitiesProvider);
@@ -130,6 +131,7 @@ class _CallLogsDetailDataViewState extends ConsumerState<CallLogsDetailDataView>
               dateOption: dateOption,
               customDateRange: customDateRange,
               selectedFeedback: selectedFeedback,
+              selectedSalesStatus: selectedSalesStatus,
               summaryStats: summaryStats,
             ),
             const SizedBox(height: 16),
@@ -849,6 +851,7 @@ class _CallLogsDetailDataViewState extends ConsumerState<CallLogsDetailDataView>
     required CallLogsDetailDateOption dateOption,
     required DateTimeRange? customDateRange,
     required String? selectedFeedback,
+    required String? selectedSalesStatus,
     required CallLogsDetailSummaryStats summaryStats,
   }) {
     // Combine standard categories and detected categories
@@ -863,7 +866,8 @@ class _CallLogsDetailDataViewState extends ConsumerState<CallLogsDetailDataView>
     final hasActiveFilters = selectedCategory != null ||
         (isHyderabad && selectedZone != null) ||
         dateOption != CallLogsDetailDateOption.last7Days ||
-        selectedFeedback != null;
+        selectedFeedback != null ||
+        selectedSalesStatus != null;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -1057,6 +1061,52 @@ class _CallLogsDetailDataViewState extends ConsumerState<CallLogsDetailDataView>
             ),
           ),
 
+          // Sales Status Dropdown
+          ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 150, maxWidth: 190),
+            child: DropdownButtonFormField<String?>(
+              key: ValueKey('call_logs_detail_sales_status_dropdown_$selectedSalesStatus'),
+              initialValue: selectedSalesStatus,
+              isDense: true,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: 'Sales Status',
+                labelStyle: GoogleFonts.poppins(fontSize: 12, fontWeight: FontWeight.w600),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                ),
+              ),
+              items: [
+                DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text('All', style: GoogleFonts.poppins(fontSize: 12.5)),
+                ),
+                DropdownMenuItem<String?>(
+                  value: 'pending',
+                  child: Text('Pending', style: GoogleFonts.poppins(fontSize: 12.5)),
+                ),
+                DropdownMenuItem<String?>(
+                  value: 'enquiry',
+                  child: Text('Enquiry', style: GoogleFonts.poppins(fontSize: 12.5)),
+                ),
+                DropdownMenuItem<String?>(
+                  value: 'converted',
+                  child: Text('Converted', style: GoogleFonts.poppins(fontSize: 12.5)),
+                ),
+              ],
+              onChanged: (val) {
+                ref.read(callLogsDetailSalesStatusFilterProvider.notifier).state = val;
+                ref.read(callLogsDetailCurrentPageProvider.notifier).state = 0;
+              },
+            ),
+          ),
+
           // Reset / Clear Filters button
           if (hasActiveFilters)
             TextButton.icon(
@@ -1067,6 +1117,7 @@ class _CallLogsDetailDataViewState extends ConsumerState<CallLogsDetailDataView>
                     CallLogsDetailDateOption.last7Days;
                 ref.read(callLogsDetailCustomDateRangeProvider.notifier).state = null;
                 ref.read(callLogsDetailFeedbackStatusFilterProvider.notifier).state = null;
+                ref.read(callLogsDetailSalesStatusFilterProvider.notifier).state = null;
                 ref.read(callLogsDetailSearchQueryProvider.notifier).state = '';
                 _searchController.clear();
                 setState(() => _hasSearchText = false);

@@ -32,12 +32,14 @@ class BusinessProfilePage extends ConsumerStatefulWidget {
   final Map<String, dynamic> businessData;
   final Stream<List<ProviderCallLogItem>>? callLogsStream;
   final FirebaseFirestore? callLogsFirestore;
+  final int? unlockedCount;
 
   const BusinessProfilePage({
     super.key,
     required this.businessData,
     this.callLogsStream,
     this.callLogsFirestore,
+    this.unlockedCount,
   });
 
   @override
@@ -48,6 +50,10 @@ class BusinessProfilePage extends ConsumerStatefulWidget {
 class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
   final _formKey = GlobalKey<FormState>();
   bool _isLoading = false;
+
+  int? _unlockedCount;
+  bool _isLoadingUnlockedCount = false;
+  String? _lastFetchedUid;
 
   // Controllers
   late TextEditingController _nameController;
@@ -374,6 +380,37 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
     _liveData = Map<String, dynamic>.from(data);
     _attachDirtyListeners();
     _startRealtimeListener();
+
+    if (widget.unlockedCount != null) {
+      _unlockedCount = widget.unlockedCount;
+      _isLoadingUnlockedCount = false;
+    } else {
+      _fetchUnlockedCount();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant BusinessProfilePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.unlockedCount != oldWidget.unlockedCount) {
+      setState(() {
+        _unlockedCount = widget.unlockedCount;
+        _isLoadingUnlockedCount = false;
+      });
+    } else {
+      final oldUid = oldWidget.businessData['id'] ??
+          oldWidget.businessData['uid'] ??
+          oldWidget.businessData['docId'];
+      final newUid = widget.businessData['id'] ??
+          widget.businessData['uid'] ??
+          widget.businessData['docId'];
+      if (newUid != oldUid) {
+        _liveData = Map<String, dynamic>.from(widget.businessData);
+        _lastFetchedUid = null;
+        _startRealtimeListener();
+        _fetchUnlockedCount();
+      }
+    }
   }
 
   static DateTime? _parseDateTime(dynamic value) {
@@ -444,16 +481,89 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
   }
 
   String? _getProviderUid() {
-    final data = _liveData ?? widget.businessData;
     final raw =
-        data['id'] ??
-        data['uid'] ??
-        data['docId'] ??
         widget.businessData['id'] ??
         widget.businessData['uid'] ??
-        widget.businessData['docId'];
+        widget.businessData['docId'] ??
+        _liveData?['id'] ??
+        _liveData?['uid'] ??
+        _liveData?['docId'];
     final value = raw?.toString().trim();
     return (value == null || value.isEmpty) ? _documentId() : value;
+  }
+
+  Future<void> _fetchUnlockedCount() async {
+    if (widget.unlockedCount != null) {
+      if (mounted) {
+        setState(() {
+          _unlockedCount = widget.unlockedCount;
+          _isLoadingUnlockedCount = false;
+        });
+      }
+      return;
+    }
+
+    final uid = _getProviderUid();
+    if (uid == null || uid.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _unlockedCount = 0;
+          _isLoadingUnlockedCount = false;
+        });
+      }
+      return;
+    }
+
+    if (_lastFetchedUid == uid &&
+        _unlockedCount != null &&
+        !_isLoadingUnlockedCount) {
+      return;
+    }
+
+    _lastFetchedUid = uid;
+    if (mounted) {
+      setState(() {
+        _isLoadingUnlockedCount = true;
+      });
+    }
+
+    try {
+      final fs = widget.callLogsFirestore ?? FirebaseFirestore.instance;
+      final aggregateQuery = fs
+          .collection('callLogs')
+          .where('unlockedBy', arrayContains: uid)
+          .count();
+      final snapshot = await aggregateQuery.get();
+      if (mounted && _lastFetchedUid == uid) {
+        setState(() {
+          _unlockedCount = snapshot.count ?? 0;
+          _isLoadingUnlockedCount = false;
+        });
+      }
+    } catch (e) {
+      // Fallback query if count() is not supported in mocks or specific environments
+      try {
+        final fs = widget.callLogsFirestore ?? FirebaseFirestore.instance;
+        final snap = await fs
+            .collection('callLogs')
+            .where('unlockedBy', arrayContains: uid)
+            .get();
+        if (mounted && _lastFetchedUid == uid) {
+          setState(() {
+            _unlockedCount = snap.docs.length;
+            _isLoadingUnlockedCount = false;
+          });
+          return;
+        }
+      } catch (_) {}
+
+      if (mounted && _lastFetchedUid == uid) {
+        setState(() {
+          _unlockedCount = 0;
+          _isLoadingUnlockedCount = false;
+        });
+      }
+    }
   }
 
   String _stringListToMultiline(dynamic value) {
@@ -561,119 +671,124 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
     _userDocumentSubscription?.cancel();
     _userDocumentSubscription = null;
 
-    final docRef = FirebaseFirestore.instance.collection('users').doc(docId);
+    try {
+      final fs = widget.callLogsFirestore ?? FirebaseFirestore.instance;
+      final docRef = fs.collection('users').doc(docId);
 
-    debugPrint(
-      'BusinessProfilePage: Starting realtime listener for users/$docId',
-    );
+      debugPrint(
+        'BusinessProfilePage: Starting realtime listener for users/$docId',
+      );
 
-    _userDocumentSubscription = docRef.snapshots().listen(
-      (snapshot) {
-        if (!mounted) return;
+      _userDocumentSubscription = docRef.snapshots().listen(
+        (snapshot) {
+          if (!mounted) return;
 
-        // ---------------------------------------------------------------------
-        // DOCUMENT DELETED
-        // ---------------------------------------------------------------------
-        if (!snapshot.exists) {
-          debugPrint('BusinessProfilePage: users/$docId no longer exists.');
+          // ---------------------------------------------------------------------
+          // DOCUMENT DELETED
+          // ---------------------------------------------------------------------
+          if (!snapshot.exists) {
+            debugPrint('BusinessProfilePage: users/$docId no longer exists.');
 
-          setState(() {
-            _isDocumentDeleted = true;
-            _isRealtimeConnected = true;
-            _liveData = null;
-            _pendingRealtimeData = null;
-          });
-
-          return;
-        }
-
-        // ---------------------------------------------------------------------
-        // FIRESTORE SNAPSHOT
-        // ---------------------------------------------------------------------
-        final incoming = <String, dynamic>{
-          ...?snapshot.data(),
-          'id': snapshot.id,
-        };
-
-        debugPrint(
-          'BusinessProfilePage: realtime snapshot received for users/$docId '
-          '(hasPendingWrites=${snapshot.metadata.hasPendingWrites}, '
-          'fromCache=${snapshot.metadata.isFromCache})',
-        );
-
-        // Always keep the newest Firestore document.
-        _liveData = incoming;
-
-        // ---------------------------------------------------------------------
-        // LOCAL UNSAVED EDITS
-        // ---------------------------------------------------------------------
-        //
-        // Never overwrite the administrator's unsaved form.
-        //
-        // Example:
-        // Admin changes business name locally.
-        // Firebase Console changes phone number.
-        //
-        // Result:
-        // - business name remains the admin's unsaved value
-        // - phone is updated immediately from Firestore
-        //
-        // For now the page uses a single dirty boundary for the editable form,
-        // so we preserve the complete editable form while dirty.
-        if (_hasUnsavedChanges) {
-          _pendingRealtimeData = incoming;
-
-          if (mounted) {
             setState(() {
-              _isDocumentDeleted = false;
+              _isDocumentDeleted = true;
               _isRealtimeConnected = true;
+              _liveData = null;
+              _pendingRealtimeData = null;
             });
+
+            return;
           }
 
+          // ---------------------------------------------------------------------
+          // FIRESTORE SNAPSHOT
+          // ---------------------------------------------------------------------
+          final incoming = <String, dynamic>{
+            ...?snapshot.data(),
+            'id': snapshot.id,
+          };
+
           debugPrint(
-            'BusinessProfilePage: realtime update stored as pending because '
-            'the form contains unsaved local changes.',
+            'BusinessProfilePage: realtime snapshot received for users/$docId '
+            '(hasPendingWrites=${snapshot.metadata.hasPendingWrites}, '
+            'fromCache=${snapshot.metadata.isFromCache})',
           );
 
-          return;
-        }
-
-        // ---------------------------------------------------------------------
-        // SAFE TO APPLY FIRESTORE STATE
-        // ---------------------------------------------------------------------
-        _applyingLiveData = true;
-
-        try {
-          _syncEditableStateFromFirestore(incoming);
-        } catch (error, stackTrace) {
-          debugPrint(
-            'BusinessProfilePage: failed to apply realtime snapshot: $error',
-          );
-          debugPrintStack(stackTrace: stackTrace);
-        } finally {
-          _applyingLiveData = false;
-        }
-
-        if (!mounted) return;
-
-        setState(() {
+          // Always keep the newest Firestore document.
           _liveData = incoming;
-          _isDocumentDeleted = false;
-          _isRealtimeConnected = true;
-        });
-      },
-      onError: (Object error, StackTrace stackTrace) {
-        if (!mounted) return;
 
-        debugPrint('BusinessProfilePage realtime listener error: $error');
-        debugPrintStack(stackTrace: stackTrace);
+          // ---------------------------------------------------------------------
+          // LOCAL UNSAVED EDITS
+          // ---------------------------------------------------------------------
+          //
+          // Never overwrite the administrator's unsaved form.
+          //
+          // Example:
+          // Admin changes business name locally.
+          // Firebase Console changes phone number.
+          //
+          // Result:
+          // - business name remains the admin's unsaved value
+          // - phone is updated immediately from Firestore
+          //
+          // For now the page uses a single dirty boundary for the editable form,
+          // so we preserve the complete editable form while dirty.
+          if (_hasUnsavedChanges) {
+            _pendingRealtimeData = incoming;
 
-        setState(() {
-          _isRealtimeConnected = false;
-        });
-      },
-      cancelOnError: false,
-    );
+            if (mounted) {
+              setState(() {
+                _isDocumentDeleted = false;
+                _isRealtimeConnected = true;
+              });
+            }
+
+            debugPrint(
+              'BusinessProfilePage: realtime update stored as pending because '
+              'the form contains unsaved local changes.',
+            );
+
+            return;
+          }
+
+          // ---------------------------------------------------------------------
+          // SAFE TO APPLY FIRESTORE STATE
+          // ---------------------------------------------------------------------
+          _applyingLiveData = true;
+
+          try {
+            _syncEditableStateFromFirestore(incoming);
+          } catch (error, stackTrace) {
+            debugPrint(
+              'BusinessProfilePage: failed to apply realtime snapshot: $error',
+            );
+            debugPrintStack(stackTrace: stackTrace);
+          } finally {
+            _applyingLiveData = false;
+          }
+
+          if (!mounted) return;
+
+          setState(() {
+            _liveData = incoming;
+            _isDocumentDeleted = false;
+            _isRealtimeConnected = true;
+          });
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!mounted) return;
+
+          debugPrint('BusinessProfilePage realtime listener error: $error');
+          debugPrintStack(stackTrace: stackTrace);
+
+          setState(() {
+            _isRealtimeConnected = false;
+          });
+        },
+        cancelOnError: false,
+      );
+    } catch (_) {
+      // In test environments where Firebase is not initialized, ignore
+    }
   }
 
   void _applyFirestoreSnapshotToUi(
@@ -1558,7 +1673,12 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
     );
   }
 
-  Widget _buildReadOnlyField(String label, String value, IconData icon) {
+  Widget _buildReadOnlyField(
+    String label,
+    String value,
+    IconData icon, {
+    bool isLoading = false,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Container(
@@ -1592,14 +1712,27 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  SelectableText(
-                    value.isNotEmpty ? value : 'N/A',
-                    style: GoogleFonts.poppins(
-                      fontSize: 13,
-                      color: const Color(0xFF0F172A),
-                      fontWeight: FontWeight.w600,
+                  if (isLoading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 2),
+                      child: SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Color(0xFF2563EB),
+                        ),
+                      ),
+                    )
+                  else
+                    SelectableText(
+                      value.isNotEmpty ? value : 'N/A',
+                      style: GoogleFonts.poppins(
+                        fontSize: 13,
+                        color: const Color(0xFF0F172A),
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -2952,6 +3085,14 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
                         data['callsAfterLastPayment']?.toString() ?? '0',
                         Icons.phone_callback_rounded,
                       ),
+                      _buildReadOnlyField(
+                        'Unlocked Count',
+                        _isLoadingUnlockedCount
+                            ? '...'
+                            : (_unlockedCount?.toString() ?? '0'),
+                        Icons.lock_open_rounded,
+                        isLoading: _isLoadingUnlockedCount,
+                      ),
                     ],
                   ),
                   ResponsiveRowColumn(
@@ -3007,13 +3148,10 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
                     [const Color(0xFF0284C7), const Color(0xFF0369A1)],
                   ),
                   ProviderCallLogsSection(
-                    providerId: (data['uid']?.toString().isNotEmpty == true
-                        ? data['uid']
-                        : data['id'] ?? data['docId'])
-                            ?.toString()
-                            .trim() ??
-                        '',
+                    providerId: _getProviderUid() ?? '',
                     providerData: data,
+                    paymentDate:
+                        _paymentDate ?? _parseDateTime(data['paymentDate']),
                     callLogsStream: widget.callLogsStream,
                     firestore: widget.callLogsFirestore,
                   ),
@@ -3189,8 +3327,6 @@ class _BusinessProfilePageState extends ConsumerState<BusinessProfilePage> {
                     },
                   ),
 
-                  const SizedBox(height: 32),
-                  ProviderCallLogsSection(providerUid: _getProviderUid()),
                   const SizedBox(height: 40),
                 ],
               ),
